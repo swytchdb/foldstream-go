@@ -1,0 +1,824 @@
+openapi: 3.1.0
+info:
+  title: Foldstream developer API
+  version: 1.0.0
+  summary: Send events, read live results, mint browser tokens, and manage aggregates and funnels.
+  description: |
+    The contract every Foldstream SDK is built from. It covers two hosts:
+
+    - **The developer API** (`api.foldstream.tech`, paths under `/v1`), authorized with a backend key or a
+      browser token in the `Authorization` header. It never reads cookies.
+    - **The collector** (`events.foldstream.tech`), which takes events as plain `GET` requests and needs no
+      credential: a project slug is a routing identifier, not authentication.
+
+    ## Naming a result
+
+    An aggregate is named by its ID. An aggregate with a breakout has no single value: it has one per combination
+    of its breakout fields' values, and is named with a whole combination — the ID, then one value per breakout
+    field in the order the definition lists them, separated by colons, as in `sold:42:7`. Each value is escaped
+    as a query component first (so that it holds no colon or comma of its own), and the whole parameter is then
+    escaped as usual. This document calls that string a *result spec*.
+
+    The server renders specs with Go's `url.QueryEscape`, so a space comes back as `+`. Decode a spec the server
+    sent by replacing `+` with a space and then percent-decoding each colon-separated part.
+
+    A funnel is named by its ID. An instance of a funnel template is a funnel with the ID
+    `<template>.<digest>`. A template's own ID is refused where results are read.
+
+    ## Limits
+
+    One request names at most 100 distinct aggregates (each combination counts as one) and funnels together.
+servers:
+  - url: https://api.foldstream.tech
+    description: Production
+  - url: http://localhost:18081
+    description: Local development (`./dev/up`)
+tags:
+  - name: results
+    description: Current values of aggregates and completions of funnels.
+  - name: tokens
+    description: Short-lived credentials for a developer's own users' browsers.
+  - name: aggregates
+    description: Managing a project's aggregates. For servers, with a backend key; no cross-origin support.
+  - name: funnels
+    description: Managing a project's funnels, funnel templates and their instances. For servers, with a backend key.
+  - name: collection
+    description: Sending events.
+security:
+  - backendKey: []
+  - browserToken: []
+paths:
+  /v1/projects/{slug}/results:
+    get:
+      operationId: getResults
+      tags: [results]
+      summary: Read current results
+      description: |
+        Answers with the current value of each aggregate and the completions of each funnel asked for. `ids` or
+        `funnels` may be left out, but not both. A browser token reads only what it was minted for; a request
+        that asks for anything else is refused whole with 403. Any origin may read the response.
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - $ref: '#/components/parameters/ids'
+        - $ref: '#/components/parameters/funnels'
+      responses:
+        '200':
+          description: The results asked for.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Results'
+              example:
+                aggregates: { a: 7, 'sold:42:7': 3 }
+                funnels: { f1: [120, 45, 9] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/results/stream:
+    get:
+      operationId: streamResults
+      tags: [results]
+      summary: Stream results as they change
+      description: |
+        A server-sent event stream (`text/event-stream`). The credential travels in the `Authorization` header,
+        so a browser reads it with `fetch`, not `EventSource`.
+
+        When the stream opens the server sends `retry: 3000`, then one `aggregate` event per aggregate and one
+        `funnel` event per funnel with its current result. After that it sends an event for an aggregate whenever
+        its value has changed, and for a funnel, whole, whenever any of its steps has. Results are observed about
+        once a second: an update is an observation, not every change.
+
+        | Event | Data |
+        |---|---|
+        | `aggregate` | `AggregateEvent` |
+        | `funnel` | `FunnelEvent` |
+        | `expired` | `{}` — the browser token that opened the stream has expired; the server closes the stream. Get a fresh token and open it again. |
+
+        A comment line (`: keepalive`) is sent every 25 seconds. A stream opened with a backend key has no end of
+        its own; revoking the key refuses its next connection, not the open one. Requests are refused exactly as
+        for reading results, before any stream opens.
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - $ref: '#/components/parameters/ids'
+        - $ref: '#/components/parameters/funnels'
+      responses:
+        '200':
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 3000
+
+                event: aggregate
+                data: {"id":"a","value":7}
+
+                event: aggregate
+                data: {"id":"sold","breakout":["42","7"],"value":3}
+
+                event: funnel
+                data: {"id":"f1","completions":[120,45,9]}
+
+                : keepalive
+
+                event: expired
+                data: {}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/tokens:
+    post:
+      operationId: mintToken
+      tags: [tokens]
+      summary: Mint a browser token
+      description: |
+        Makes a token that reads explicit aggregates and funnels of the project until it expires. Only a backend
+        key may mint, and the route has no cross-origin support: it is for servers. The token is a JWT signed by
+        the API; nothing is stored for it, so it stays usable until it expires even if the key that minted it is
+        revoked.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MintTokenRequest'
+            example:
+              aggregates: ['a', { id: sold, breakout: ['42', '7'] }]
+              funnels: ['f1']
+              expires_in: 900
+      responses:
+        '201':
+          description: The token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/funnels/{id}/instances:
+    post:
+      operationId: instantiateFunnel
+      tags: [funnels]
+      summary: Instantiate a funnel template
+      description: |
+        Gives each of a template's parameters a value, which makes a funnel of its own with its own completions.
+        The same template and values are always the same instance: the first request answers 201, and asking
+        again stores nothing and answers 200 with the instance that exists, so a server can ask whenever it is
+        unsure. Only a backend key may instantiate. A project holds at most 10,000 instances.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - name: id
+          in: path
+          required: true
+          description: The funnel template's ID.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstantiateFunnelRequest'
+            example:
+              values: { shop_id: '42' }
+      responses:
+        '200':
+          description: The instance already existed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FunnelInstance'
+        '201':
+          description: The instance was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FunnelInstance'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/aggregates:
+    get:
+      operationId: listAggregates
+      tags: [aggregates]
+      summary: List aggregates
+      description: The project's aggregates, oldest first.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      responses:
+        '200':
+          description: The aggregates.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Aggregate'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createAggregate
+      tags: [aggregates]
+      summary: Create an aggregate
+      description: |
+        Starts counting from now; for a field aggregate the events from before are added once, some time later
+        (`backfilling` is true until then). An aggregate cannot be changed once created.
+
+        What the organization's plan allows is checked here: 403 when it holds as many aggregates as its terms
+        allow, 422 on `breakout` when they allow fewer breakout fields. 409 means others were changing the
+        organization at the same moment: ask again.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAggregateRequest'
+            example:
+              name: Revenue by shop
+              event: purchase
+              field: value
+              type: decimal
+              method: sum
+              breakout: [shop_id]
+      responses:
+        '201':
+          description: The aggregate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Aggregate'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/aggregates/{id}:
+    delete:
+      operationId: deleteAggregate
+      tags: [aggregates]
+      summary: Delete an aggregate
+      description: |
+        Removes the aggregate and discards its value, every combination included. An aggregate that a funnel's
+        step names is not deleted: the answer is 409 with the funnels' names, which are deleted first.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Deleted.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/funnels:
+    get:
+      operationId: listFunnels
+      tags: [funnels]
+      summary: List funnels
+      description: The project's funnels and templates, oldest first, each template with its instances.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      responses:
+        '200':
+          description: The funnels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Funnel'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createFunnel
+      tags: [funnels]
+      summary: Create a funnel or a funnel template
+      description: |
+        A funnel is an ordered list of 2 to 32 steps and the event fields (1 to 8 discriminators) that identify
+        who is moving through it. Each step names the aggregate results that complete it, any one of them, and
+        how long its completion stands. A funnel cannot be changed once created.
+
+        With `parameters` the funnel is a template: wherever a step names an aggregate broken out by a parameter,
+        the value at that position is left empty (`""`), for an instance to give.
+
+        403 when the organization holds as many funnels as its terms allow; 409 means ask again.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFunnelRequest'
+      responses:
+        '201':
+          description: The funnel.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Funnel'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/funnels/{id}:
+    delete:
+      operationId: deleteFunnel
+      tags: [funnels]
+      summary: Delete a funnel, a template or an instance
+      description: |
+        Discards the funnel's completions. With an instance's ID it deletes that instance alone; with a
+        template's, the template and every instance of it.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Deleted.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+  /{slug}/:
+    servers:
+      - url: https://events.foldstream.tech
+        description: Production collector
+      - url: http://localhost:18080
+        description: Local development collector
+    get:
+      operationId: collectEvent
+      tags: [collection]
+      summary: Send an event
+      description: |
+        Records one event of the project. Every query parameter other than `event` and `eid` is a property of the
+        event; a parameter given several times is a property with several values. The collector answers 204
+        without looking at the request: an event of a slug that is no project, or of a project that has used up
+        its plan's events, is dropped silently later on.
+
+        The response carries no CORS headers, so a browser sends it as a `no-cors` request (or an image) and
+        cannot read the answer. Only `GET` is taken, which rules out `navigator.sendBeacon`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - name: event
+          in: query
+          required: true
+          description: The event's name. Names match exactly wherever they are used.
+          schema:
+            type: string
+        - name: eid
+          in: query
+          required: false
+          description: |
+            An identity for this occurrence, chosen by the sender. Send the same `eid` when retrying and the
+            retry is the same occurrence for about ten minutes, not a second event.
+          schema:
+            type: string
+        - name: properties
+          in: query
+          required: false
+          description: The event's properties, each as a query parameter of its own.
+          style: form
+          explode: true
+          schema:
+            type: object
+            additionalProperties:
+              oneOf:
+                - type: string
+                - type: array
+                  items:
+                    type: string
+      responses:
+        '204':
+          description: Received.
+        '405':
+          description: Not a `GET` request.
+components:
+  securitySchemes:
+    backendKey:
+      type: http
+      scheme: bearer
+      description: |
+        A backend key (`fsk_…`), created on a project's Settings page in the console and shown once. It belongs to
+        one project, reads all of its results, mints browser tokens, and creates and deletes its aggregates and
+        funnels. For servers only.
+    browserToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A token minted with a backend key for a developer's own user's browser. It reads the aggregates and
+        funnels it lists, in its own project, until it expires (15 minutes by default, an hour at most).
+  parameters:
+    slug:
+      name: slug
+      in: path
+      required: true
+      description: The project's slug.
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'
+    ids:
+      name: ids
+      in: query
+      required: false
+      description: Comma-separated result specs of the aggregates to read; see *Naming a result*.
+      schema:
+        type: string
+      example: a,sold:42:7
+    funnels:
+      name: funnels
+      in: query
+      required: false
+      description: Comma-separated IDs of the funnels to read.
+      schema:
+        type: string
+      example: f1,f2
+  responses:
+    BadRequest:
+      description: The request body is not JSON of the expected shape. Unknown fields are refused.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: No credential, or one that is unknown, revoked or expired.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: |
+        The credential is valid but does not allow this: it belongs to another project, it is a browser token that
+        does not cover something asked for, the operation needs a backend key, or the organization's plan allows
+        no more of what is being created.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The path names something the project does not have.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: |
+        The request cannot be carried out as things stand: an aggregate a funnel names cannot be deleted, or
+        others were changing the organization at the same moment and the request should be sent again.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Invalid:
+      description: The input cannot be used. `fields` says what is wrong with each part of it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: invalid input
+            fields: { ids: 'This project has no aggregate "nope".' }
+    Internal:
+      description: The API failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: What went wrong, for a developer to read.
+        fields:
+          type: object
+          description: With 422, a message per request field (`ids`, `funnels`, `aggregates`, `expires_in`, `values`, …).
+          additionalProperties:
+            type: string
+    Results:
+      type: object
+      required: [aggregates, funnels]
+      properties:
+        aggregates:
+          type: object
+          description: Each aggregate's value, keyed by its result spec as the server renders it.
+          additionalProperties:
+            type: number
+        funnels:
+          type: object
+          description: Each funnel's completions, keyed by its ID.
+          additionalProperties:
+            $ref: '#/components/schemas/Completions'
+    Completions:
+      type: array
+      description: How many times each step has been completed, one count per step in the order the steps were configured.
+      items:
+        type: integer
+        format: int64
+    AggregateEvent:
+      type: object
+      description: The data of an `aggregate` stream event.
+      required: [id, value]
+      properties:
+        id:
+          type: string
+        breakout:
+          type: array
+          description: The combination's values, for an aggregate with a breakout.
+          items:
+            type: string
+        value:
+          type: number
+    FunnelEvent:
+      type: object
+      description: The data of a `funnel` stream event.
+      required: [id, completions]
+      properties:
+        id:
+          type: string
+        completions:
+          $ref: '#/components/schemas/Completions'
+    AggregateGrant:
+      description: |
+        One aggregate a token may read: its ID, or for an aggregate with a breakout the one combination of values
+        the token's holder may read. A token for shop 42 cannot read shop 43.
+      oneOf:
+        - type: string
+        - type: object
+          required: [id]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+            breakout:
+              type: array
+              items:
+                type: string
+    MintTokenRequest:
+      type: object
+      additionalProperties: false
+      description: At least one aggregate or funnel, and at most 100 together.
+      properties:
+        aggregates:
+          type: array
+          items:
+            $ref: '#/components/schemas/AggregateGrant'
+        funnels:
+          type: array
+          items:
+            type: string
+        expires_in:
+          type: integer
+          description: The token's lifetime in seconds.
+          minimum: 1
+          maximum: 3600
+          default: 900
+    Token:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+          description: When to ask for a fresh token.
+    InstantiateFunnelRequest:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          description: A value for each of the template's parameters, by parameter name.
+          additionalProperties:
+            type: string
+    AggregateMethod:
+      type: string
+      enum: [count, count_distinct, sum]
+    FieldType:
+      type: string
+      description: The data type declared for a field. It is never inferred. `sum` needs `integer` or `decimal`.
+      enum: [string, integer, decimal, boolean]
+    CreateAggregateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, event, method]
+      properties:
+        name:
+          type: string
+          description: For people; at most 100 characters.
+        event:
+          type: string
+          description: The event counted. Names match exactly.
+        field:
+          type: string
+          description: |
+            The event's property to aggregate. Without it the aggregate counts the event's occurrences, has no
+            `type`, and its `method` is `count`.
+        type:
+          $ref: '#/components/schemas/FieldType'
+        method:
+          $ref: '#/components/schemas/AggregateMethod'
+        breakout:
+          type: array
+          description: |
+            Up to five fields. The aggregate then has one value per combination of their values, and counts only
+            events that carry each of them exactly once.
+          maxItems: 5
+          items:
+            type: string
+    Aggregate:
+      type: object
+      required: [id, name, event, method, expression, backfilling, created_at, created_by]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        event:
+          type: string
+        field:
+          type: string
+        type:
+          $ref: '#/components/schemas/FieldType'
+        method:
+          $ref: '#/components/schemas/AggregateMethod'
+        breakout:
+          type: array
+          items:
+            type: string
+        expression:
+          type: string
+          description: The definition in one line, such as `sum(purchase.value) by shop_id`.
+        backfilling:
+          type: boolean
+          description: The events from before the aggregate was created have not been added to its value yet.
+        combinations:
+          type: integer
+          format: int64
+          description: How many combinations of breakout values hold a value; only with a breakout.
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          type: integer
+          format: int64
+          description: The console user who created it, or 0 for a backend key.
+    FunnelResult:
+      type: object
+      additionalProperties: false
+      description: One aggregate result, an aggregate or one combination of an aggregate with a breakout.
+      required: [aggregate]
+      properties:
+        aggregate:
+          type: string
+        breakout:
+          type: array
+          description: One value per breakout field, in the definition's order; empty where a template's parameter goes.
+          items:
+            type: string
+    FunnelStep:
+      type: object
+      additionalProperties: false
+      required: [results, window_seconds]
+      properties:
+        results:
+          type: array
+          description: An event that is input to any one of these completes the step.
+          minItems: 1
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/FunnelResult'
+        window_seconds:
+          type: integer
+          format: int64
+          description: |
+            How long a completion of this step stands: the time there is to complete the next step, and the time
+            before the same discriminator values can complete this one again. At most 28 days.
+          minimum: 1
+          maximum: 2419200
+    CreateFunnelRequest:
+      type: object
+      additionalProperties: false
+      required: [name, discriminators, steps]
+      properties:
+        name:
+          type: string
+        discriminators:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: string
+        parameters:
+          type: array
+          description: Breakout fields whose values the steps leave open; makes the funnel a template.
+          maxItems: 8
+          items:
+            type: string
+        steps:
+          type: array
+          minItems: 2
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/FunnelStep'
+    Funnel:
+      type: object
+      required: [id, name, discriminators, steps, completions, created_at, created_by]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        discriminators:
+          type: array
+          items:
+            type: string
+        parameters:
+          type: array
+          description: Present on a template, which counts nothing itself.
+          items:
+            type: string
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunnelStep'
+        completions:
+          $ref: '#/components/schemas/Completions'
+        instances:
+          type: array
+          description: A template's instances, oldest first.
+          items:
+            $ref: '#/components/schemas/FunnelInstance'
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          type: integer
+          format: int64
+    FunnelInstance:
+      type: object
+      required: [id, template, arguments, created_at]
+      properties:
+        completions:
+          $ref: '#/components/schemas/Completions'
+        id:
+          type: string
+          description: '`<template>.<digest of the values>`: read, streamed and named in tokens like any funnel.'
+        template:
+          type: string
+        arguments:
+          type: array
+          description: The values of the template's parameters, in the parameters' order.
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
