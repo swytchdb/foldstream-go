@@ -789,3 +789,17 @@ func TestStreamSplitsLargeQueries(t *testing.T) {
 		t.Errorf("%d connections, want 2", server.count())
 	}
 }
+
+func TestSeries(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/v1/projects/my-shop/results/series" || q.Get("ids") != Ref("a", "x:y").String() || q.Get("from") != "1000" || q.Get("to") != "6000" || q.Get("interval") != "5s" {
+			t.Errorf("url %s", r.URL)
+		}
+		fmt.Fprint(w, `{"interval":"5s","points":[{"start":0,"value":7}]}`)
+	}))
+	v, err := c.Series(context.Background(), Ref("a", "x:y"), time.Unix(1, 0), time.Unix(6, 0), "5s")
+	if err != nil || len(v.Points) != 1 || v.Points[0].Value != 7 {
+		t.Fatalf("%v %v", v, err)
+	}
+}

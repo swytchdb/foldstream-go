@@ -48,6 +48,36 @@ security:
   - backendKey: []
   - browserToken: []
 paths:
+  /v1/projects/{slug}/results/series:
+    get:
+      operationId: getSeries
+      tags: [results]
+      summary: Read one authorized time series, including its exact breakout
+      description: Returns up to 10000 retained UTC points intersecting [from,to). Future points are hidden. Omit interval for the finest configured resolution covering the range.
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - {name: ids, in: query, required: true, schema: {type: string}}
+        - {name: from, in: query, required: true, description: Unix milliseconds, schema: {type: integer, format: int64}}
+        - {name: to, in: query, required: true, description: Unix milliseconds, schema: {type: integer, format: int64}}
+        - {name: interval, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Ordered points with UTC start times in Unix milliseconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [interval, points]
+                properties:
+                  interval: {type: string}
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      required: [start, value]
+                      properties:
+                        start: {type: integer, format: int64}
+                        value: {type: number}
   /v1/projects/{slug}/results:
     get:
       operationId: getResults
@@ -646,6 +676,24 @@ components:
       type: string
       description: The data type declared for a field. It is never inferred. `sum` needs `integer` or `decimal`.
       enum: [string, integer, decimal, boolean]
+    Resolution:
+      type: object
+      required: [interval, retention]
+      properties:
+        interval: {type: string, example: 5s}
+        retention: {type: string, example: 1h}
+    Series:
+      allOf:
+        - $ref: '#/components/schemas/Resolution'
+        - type: object
+          properties:
+            activity_frequency:
+              type: string
+              description: Forward activity window in whole intervals. Incompatible with rollups.
+            rollups:
+              type: array
+              items:
+                $ref: '#/components/schemas/Resolution'
     CreateAggregateRequest:
       type: object
       additionalProperties: false
@@ -666,6 +714,8 @@ components:
           $ref: '#/components/schemas/FieldType'
         method:
           $ref: '#/components/schemas/AggregateMethod'
+        series:
+          $ref: '#/components/schemas/Series'
         breakout:
           type: array
           description: |
@@ -690,6 +740,8 @@ components:
           $ref: '#/components/schemas/FieldType'
         method:
           $ref: '#/components/schemas/AggregateMethod'
+        series:
+          $ref: '#/components/schemas/Series'
         breakout:
           type: array
           items:

@@ -418,3 +418,13 @@ Set `FOLDSTREAM_API_URL` and `FOLDSTREAM_COLLECTOR_URL` to point it at another s
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Time series and presence
+
+Current reads and streams show the current UTC interval. A 25-second activity window at five-second resolution includes the current interval and the next five. Use distinct visitor IDs for presence. For longer history, replace the activity window with rollups, each with a larger interval and longer retention. Range reads return up to 10,000 points with start times in Unix milliseconds.
+
+```go
+series := &foldstream.SeriesConfig{Interval: "5s", Retention: "1h", ActivityFrequency: "25s"}
+// Pass series as AggregateParams.Series when creating a count_distinct aggregate.
+points, err := client.Series(ctx, foldstream.Ref("active"), time.Now().Add(-time.Minute), time.Now(), "5s")
+```

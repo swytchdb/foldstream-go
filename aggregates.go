@@ -31,6 +31,7 @@ const (
 
 // AggregateParams defines a new aggregate.
 type AggregateParams struct {
+	Series *SeriesConfig `json:"series,omitempty"`
 	// Name is for people; at most 100 characters.
 	Name string `json:"name"`
 	// Event is the event counted. Names match exactly.
@@ -49,6 +50,7 @@ type AggregateParams struct {
 
 // Aggregate is an aggregate's definition.
 type Aggregate struct {
+	Series   *SeriesConfig   `json:"series,omitempty"`
 	ID       string          `json:"id"`
 	Name     string          `json:"name"`
 	Event    string          `json:"event"`
