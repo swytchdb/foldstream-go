@@ -305,6 +305,40 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
         '500': { $ref: '#/components/responses/Internal' }
+  /v1/projects/{slug}/aggregates/{id}/breakouts:
+    get:
+      operationId: listBreakouts
+      tags: [aggregates]
+      summary: List recorded breakout combinations and current values
+      description: |
+        Start without a cursor and pass back each returned cursor until it is "0".
+        Pages are unordered and may be empty or repeat combinations during a scan.
+      security:
+        - backendKey: []
+      parameters:
+        - $ref: '#/components/parameters/slug'
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page of combinations in the aggregate's field order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BreakoutPage'
+              example:
+                rows: [{ breakout: ['42', '7'], value: 3 }]
+                cursor: '0'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
   /v1/projects/{slug}/aggregates/{id}:
     delete:
       operationId: deleteAggregate
@@ -724,6 +758,23 @@ components:
           maxItems: 5
           items:
             type: string
+    BreakoutPage:
+      type: object
+      required: [rows, cursor]
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            required: [breakout, value]
+            properties:
+              breakout:
+                type: array
+                items: { type: string }
+              value: { type: number }
+        cursor:
+          type: string
+          description: Opaque continuation cursor. "0" ends the scan.
     Aggregate:
       type: object
       required: [id, name, event, method, expression, backfilling, created_at, created_by]

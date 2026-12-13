@@ -81,6 +81,36 @@ func (s *AggregatesService) List(ctx context.Context) ([]Aggregate, error) {
 	return out, nil
 }
 
+// BreakoutRow holds one combination in definition order and its current value.
+type BreakoutRow struct {
+	Breakout []string `json:"breakout"`
+	Value    float64  `json:"value"`
+}
+
+// BreakoutPage is one page of recorded combinations.
+type BreakoutPage struct {
+	Rows   []BreakoutRow `json:"rows"`
+	Cursor string        `json:"cursor"`
+}
+
+// Breakouts lists one page of combinations. Start with an empty cursor and
+// pass back each page's Cursor until it is "0", even if Rows is empty.
+func (s *AggregatesService) Breakouts(ctx context.Context, id, cursor string) (*BreakoutPage, error) {
+	if id == "" {
+		return nil, invalidError("name the aggregate to enumerate")
+	}
+	q := url.Values{}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	var out BreakoutPage
+	path := "/aggregates/" + url.PathEscape(id) + "/breakouts"
+	if _, err := s.client.call(ctx, http.MethodGet, s.client.projectURL(path, q), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Create defines an aggregate. It counts from now on; for an aggregate of a field, the events from before are
 // added some time later, and Backfilling is true until then. An aggregate cannot be changed afterwards, only
 // deleted.

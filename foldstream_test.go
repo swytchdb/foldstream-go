@@ -790,6 +790,31 @@ func TestStreamSplitsLargeQueries(t *testing.T) {
 	}
 }
 
+func TestBreakouts(t *testing.T) {
+	const cursor = "9007199254740993"
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/projects/my-shop/aggregates/sold/breakouts" || r.Header.Get("Authorization") != "Bearer fsk_test" {
+			t.Errorf("unexpected request %v", r)
+		}
+		if r.URL.RawQuery == "" {
+			fmt.Fprint(w, `{"rows":[],"cursor":"9007199254740993"}`)
+			return
+		}
+		if r.URL.Query().Get("cursor") != cursor {
+			t.Errorf("unexpected cursor %v", r.URL)
+		}
+		fmt.Fprint(w, `{"rows":[{"breakout":["42","a:b,c"],"value":12.5}],"cursor":"0"}`)
+	}))
+	page, err := c.Aggregates.Breakouts(context.Background(), "sold", "")
+	if err != nil || page.Cursor != cursor || len(page.Rows) != 0 {
+		t.Fatalf("first page %v %v", page, err)
+	}
+	page, err = c.Aggregates.Breakouts(context.Background(), "sold", page.Cursor)
+	if err != nil || page.Cursor != "0" || len(page.Rows) != 1 || page.Rows[0].Value != 12.5 || strings.Join(page.Rows[0].Breakout, "/") != "42/a:b,c" {
+		t.Fatalf("last page %v %v", page, err)
+	}
+}
+
 func TestSeries(t *testing.T) {
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

@@ -190,6 +190,16 @@ Definitions support up to five breakout fields, subject to your plan. Supply val
 were defined. Breakout values are compared as text, and the SDK handles encoding. A combination no event has carried yet
 reads as 0.
 
+### List breakout combinations
+
+Use a backend key to read recorded combinations and their current values in pages.
+
+```go
+page, err := client.Aggregates.Breakouts(ctx, shopRevenue.ID, "")
+```
+
+Each row lists the breakout values in field order. Pass the returned cursor as the last argument to fetch the next page, even after an empty page. Stop when the cursor is `"0"`.
+
 ### Managing definitions
 
 ```go
