@@ -12,6 +12,8 @@ import (
 
 // TokenParams says what a browser token may read and for how long.
 type TokenParams struct {
+	// Breakouts grants stream access to every current and future combination of these aggregates.
+	Breakouts []string
 	// Aggregates are the aggregate results the token reads. For an aggregate with a breakout, a reference names
 	// one combination: a token for shop 42 cannot read shop 43.
 	Aggregates []AggregateRef
@@ -35,6 +37,7 @@ type grantJSON struct {
 }
 
 type mintJSON struct {
+	Breakouts  []string    `json:"breakouts,omitempty"`
 	Aggregates []grantJSON `json:"aggregates,omitempty"`
 	Funnels    []string    `json:"funnels,omitempty"`
 	ExpiresIn  int64       `json:"expires_in,omitempty"`
@@ -47,13 +50,13 @@ type mintJSON struct {
 // A backend key reads everything in its project. Which results a given user may see is for your application to
 // decide before it calls this.
 func (c *Client) MintToken(ctx context.Context, params TokenParams) (*Token, error) {
-	if len(params.Aggregates)+len(params.Funnels) == 0 {
+	if len(params.Aggregates)+len(params.Funnels)+len(params.Breakouts) == 0 {
 		return nil, invalidError("name at least one aggregate or funnel for the token to read")
 	}
 	if params.ExpiresIn < 0 || params.ExpiresIn%time.Second != 0 {
 		return nil, invalidError("ExpiresIn is %v; it must be whole seconds", params.ExpiresIn)
 	}
-	body := mintJSON{Funnels: params.Funnels, ExpiresIn: int64(params.ExpiresIn / time.Second)}
+	body := mintJSON{Breakouts: params.Breakouts, Funnels: params.Funnels, ExpiresIn: int64(params.ExpiresIn / time.Second)}
 	for _, ref := range params.Aggregates {
 		body.Aggregates = append(body.Aggregates, grantJSON{ID: ref.ID, Breakout: ref.Breakout})
 	}
@@ -78,6 +81,8 @@ func (c *Client) MintToken(ctx context.Context, params TokenParams) (*Token, err
 //		},
 //	})
 type TokenHandler struct {
+	// AllowBreakouts enables aggregate-wide requests. Authorize must check every requested Breakouts ID.
+	AllowBreakouts bool
 	// Client mints the tokens.
 	Client *Client
 	// Authorize decides what this request's user may read. requested is what their page asked for; the query
@@ -109,6 +114,10 @@ func (h *TokenHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if len(requested.Breakouts) > 0 && !h.AllowBreakouts {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Aggregate-wide subscriptions are disabled."})
+		return
+	}
 	allowed, err := h.Authorize(r, requested)
 	if errors.Is(err, ErrForbidden) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "You may not read this."})
@@ -120,7 +129,7 @@ func (h *TokenHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, err := h.Client.MintToken(r.Context(), TokenParams{
-		Aggregates: allowed.Aggregates, Funnels: allowed.Funnels, ExpiresIn: h.ExpiresIn,
+		Breakouts: allowed.Breakouts, Aggregates: allowed.Aggregates, Funnels: allowed.Funnels, ExpiresIn: h.ExpiresIn,
 	})
 	if err != nil {
 		var e *Error
@@ -139,13 +148,14 @@ func (h *TokenHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // {"id", "breakout"} objects, and funnels as IDs.
 func readScope(body io.Reader) (Query, error) {
 	var in struct {
+		Breakouts  []string          `json:"breakouts"`
 		Aggregates []json.RawMessage `json:"aggregates"`
 		Funnels    []string          `json:"funnels"`
 	}
 	if err := json.NewDecoder(body).Decode(&in); err != nil {
 		return Query{}, err
 	}
-	q := Query{Funnels: in.Funnels}
+	q := Query{Breakouts: in.Breakouts, Funnels: in.Funnels}
 	for _, raw := range in.Aggregates {
 		raw = bytes.TrimSpace(raw)
 		if len(raw) > 0 && raw[0] == '"' {

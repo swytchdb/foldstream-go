@@ -828,3 +828,51 @@ func TestSeries(t *testing.T) {
 		t.Fatalf("%v %v", v, err)
 	}
 }
+
+func TestStreamBreakouts(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/v1/projects/my-shop/results/stream?breakouts=sold" {
+			t.Error(r.URL)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, shop := range []string{"42", "43"} {
+			fmt.Fprintf(w, "event: breakout\ndata: {\"id\":\"sold\",\"breakout\":[%q,\"7\"],\"value\":2.5}\n\n", shop)
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var shops []string
+	for row, err := range c.StreamBreakouts(ctx, "sold") {
+		if err != nil || row.Value != 2.5 || len(row.Breakout) != 2 {
+			t.Fatalf("%v %v", row, err)
+		}
+		shops = append(shops, row.Breakout[0])
+		if len(shops) == 2 {
+			break
+		}
+	}
+	if strings.Join(shops, ",") != "42,43" {
+		t.Fatal(shops)
+	}
+}
+
+func TestBreakoutTokenHandler(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body mintJSON
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.Join(body.Breakouts, ",") != "sold" {
+			t.Errorf("body %v %v", body, err)
+		}
+		fmt.Fprint(w, `{"token":"abc","expires_at":"2030-01-01T00:00:00Z"}`)
+	}))
+	h := TokenHandler{Client: c, Authorize: func(r *http.Request, q Query) (Query, error) { return q, nil }}
+	for _, want := range []int{403, 200} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"breakouts":["sold"]}`)))
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body)
+		}
+		h.AllowBreakouts = true
+	}
+}

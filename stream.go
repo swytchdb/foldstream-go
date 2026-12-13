@@ -9,6 +9,7 @@ import (
 	"iter"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,7 +83,7 @@ func (c *Client) Stream(ctx context.Context, q Query) iter.Seq2[*Results, error]
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				c.follow(ctx, chunk, msgs)
+				c.follow(ctx, chunk.values(), msgs)
 			}()
 		}
 
@@ -120,9 +121,45 @@ func (c *Client) Stream(ctx context.Context, q Query) iter.Seq2[*Results, error]
 	}
 }
 
+// StreamBreakouts yields each recorded combination when connected, then each new
+// or changed combination. Reconnecting replays the current rows.
+func (c *Client) StreamBreakouts(ctx context.Context, id string) iter.Seq2[BreakoutRow, error] {
+	return func(yield func(BreakoutRow, error) bool) {
+		if id == "" || strings.ContainsAny(id, ",:") {
+			yield(BreakoutRow{}, invalidError("invalid aggregate ID"))
+			return
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		msgs := make(chan streamBatch)
+		go func() {
+			defer close(done)
+			c.follow(ctx, url.Values{"breakouts": {id}}, msgs)
+		}()
+		defer func() { cancel(); <-done }()
+		for {
+			select {
+			case <-ctx.Done():
+				yield(BreakoutRow{}, ctx.Err())
+				return
+			case batch := <-msgs:
+				if batch.err != nil {
+					yield(BreakoutRow{}, batch.err)
+					return
+				}
+				for _, msg := range batch.msgs {
+					if msg.ref.ID == id && !yield(BreakoutRow{Breakout: msg.ref.Breakout, Value: msg.value}, nil) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
 // follow keeps one connection for q open until ctx ends, reconnecting whenever it is lost. It gives up, with a
 // message that says why, only on an error that asking again cannot fix.
-func (c *Client) follow(ctx context.Context, q Query, msgs chan<- streamBatch) {
+func (c *Client) follow(ctx context.Context, q url.Values, msgs chan<- streamBatch) {
 	retry := defaultStreamRetry
 	failures := 0
 	for {
@@ -157,10 +194,10 @@ func (c *Client) follow(ctx context.Context, q Query, msgs chan<- streamBatch) {
 
 // connect opens one connection and passes on what it sends until it ends. It reports whether the stream opened,
 // and updates retry when the server says how long to wait before coming back.
-func (c *Client) connect(ctx context.Context, q Query, msgs chan<- streamBatch, retry *time.Duration) (bool, error) {
+func (c *Client) connect(ctx context.Context, q url.Values, msgs chan<- streamBatch, retry *time.Duration) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := c.apiRequest(ctx, http.MethodGet, c.projectURL("/results/stream", q.values()), nil)
+	req, err := c.apiRequest(ctx, http.MethodGet, c.projectURL("/results/stream", q), nil)
 	if err != nil {
 		return false, err
 	}
@@ -236,7 +273,7 @@ func (c *Client) connect(ctx context.Context, q Query, msgs chan<- streamBatch, 
 // decodeStreamEvent reads one server-sent event. Events of a kind this client does not know are skipped.
 func decodeStreamEvent(event, data string) (streamMsg, bool) {
 	switch event {
-	case "aggregate":
+	case "aggregate", "breakout":
 		var e struct {
 			ID       string   `json:"id"`
 			Breakout []string `json:"breakout"`

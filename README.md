@@ -200,6 +200,21 @@ page, err := client.Aggregates.Breakouts(ctx, shopRevenue.ID, "")
 
 Each row lists the breakout values in field order. Pass the returned cursor as the last argument to fetch the next page, even after an empty page. Stop when the cursor is `"0"`.
 
+### Stream all combinations
+
+Subscribe once to receive each recorded combination and subsequent new or changed rows. Use the complete ordered tuple as the row key and replace the value on each update. A reconnect can repeat rows.
+
+```go
+for row, err := range client.StreamBreakouts(ctx, shopRevenue.ID) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(row.Breakout, row.Value)
+}
+```
+
+For browser access, use `TokenParams.Breakouts` on the server only when the viewer may see **every current and future combination**. Exact grants stay scoped to their original rows. The SDK token handler rejects aggregate-wide requests by default. Enable `AllowBreakouts` only when your authorization callback validates these grants.
+
 ### Managing definitions
 
 ```go

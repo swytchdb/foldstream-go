@@ -122,6 +122,7 @@ paths:
         | Event | Data |
         |---|---|
         | `aggregate` | `AggregateEvent` |
+        | `breakout` | `AggregateEvent` for each recorded combination on connect, then new or changed combinations |
         | `funnel` | `FunnelEvent` |
         | `expired` | `{}` — the browser token that opened the stream has expired; the server closes the stream. Get a fresh token and open it again. |
 
@@ -132,6 +133,10 @@ paths:
         - $ref: '#/components/parameters/slug'
         - $ref: '#/components/parameters/ids'
         - $ref: '#/components/parameters/funnels'
+        - name: breakouts
+          in: query
+          description: Comma-separated aggregate IDs. Each counts as one selector and requires a backend key or explicit breakouts grant.
+          schema: { type: string }
       responses:
         '200':
           description: The stream.
@@ -667,8 +672,12 @@ components:
     MintTokenRequest:
       type: object
       additionalProperties: false
-      description: At least one aggregate or funnel, and at most 100 together.
+      description: Between 1 and 100 selectors across aggregates, funnels and breakouts.
       properties:
+        breakouts:
+          type: array
+          description: Grants stream access to every current and future combination of each listed aggregate.
+          items: { type: string }
         aggregates:
           type: array
           items:

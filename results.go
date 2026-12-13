@@ -56,6 +56,8 @@ func ParseRef(spec string) (AggregateRef, error) {
 
 // Query says which results to read or stream.
 type Query struct {
+	// Breakouts is for TokenHandler authorization. Use StreamBreakouts to subscribe.
+	Breakouts  []string
 	Aggregates []AggregateRef
 	// Funnels holds funnel IDs. Name an instance of a funnel template by the instance's ID, not the template's.
 	Funnels []string
@@ -64,6 +66,9 @@ type Query struct {
 // chunks checks the query and splits it into requests the API takes: each result once, at most a hundred a
 // request.
 func (q Query) chunks() ([]Query, error) {
+	if len(q.Breakouts) > 0 {
+		return nil, invalidError("use StreamBreakouts to follow all combinations")
+	}
 	var specs []AggregateRef
 	seen := map[string]bool{}
 	for _, ref := range q.Aggregates {
