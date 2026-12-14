@@ -48,6 +48,75 @@ security:
   - backendKey: []
   - browserToken: []
 paths:
+  /v1/projects/{slug}/billing:
+    get:
+      operationId: billing
+      summary: Read terms, usage and offers
+      security: [{managementKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      responses:
+        '200':
+          description: Read terms, usage and offers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Billing'
+  /v1/projects/{slug}/billing/plan:
+    post:
+      operationId: choosePlan
+      summary: Start checkout, upgrade immediately or schedule a downgrade
+      security: [{managementKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              properties:
+                plan: {type: string}
+                currency: {type: string, enum: [eur, usd], description: Only used by multi-currency catalogs.}
+                success_url: {type: string, format: uri, description: Checkout return only. Re-read billing for payment confirmation.}
+                cancel_url: {type: string, format: uri}
+      responses:
+        '200':
+          description: Start checkout, upgrade immediately or schedule a downgrade
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkout_url: {type: string, format: uri}
+                  plan: {type: string}
+                  pending_plan: {type: string}
+                  pending_at: {type: string, format: date-time}
+  /v1/projects/{slug}/billing/portal:
+    post:
+      operationId: billingPortal
+      summary: Open billing management
+      security: [{managementKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/slug'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                return_url: {type: string, format: uri}
+      responses:
+        '200':
+          description: Open billing management
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: {type: string, format: uri}
   /v1/projects/{slug}/results/series:
     get:
       operationId: getSeries
@@ -507,6 +576,10 @@ paths:
           description: Not a `GET` request.
 components:
   securitySchemes:
+    managementKey:
+      type: http
+      scheme: bearer
+      description: Privileged backend key returned during activation of this project.
     backendKey:
       type: http
       scheme: bearer
@@ -598,6 +671,79 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    BillingTerms:
+      type: object
+      required: [plan, capped, subscription_cents, included_events, overage, projects, aggregates, funnels, breakout_fields, series_limits, purchasable]
+      properties:
+        plan: {type: string}
+        name: {type: string}
+        capped: {type: boolean}
+        purchasable: {type: boolean}
+        downgrade: {type: boolean}
+        subscription_cents: {type: integer}
+        included_events: {type: integer}
+        projects: {type: integer}
+        aggregates: {type: integer}
+        funnels: {type: integer}
+        breakout_fields: {type: integer}
+        series_limits:
+          type: object
+          required: [points_per_resolution, points_per_series, forward_intervals]
+          properties:
+            points_per_resolution: {type: integer}
+            points_per_series: {type: integer}
+            forward_intervals: {type: integer}
+        overage:
+          type: [array, 'null']
+          items:
+            type: object
+            required: [cents_per_million]
+            properties:
+              events: {type: integer}
+              cents_per_million: {type: integer}
+    Billing:
+      type: object
+      required: [terms, offers, usage, pending_plan, pending_at, subscribed, subscription_status, currency, integration, estimate]
+      properties:
+        terms: {$ref: '#/components/schemas/BillingTerms'}
+        offers: {type: array, items: {$ref: '#/components/schemas/BillingTerms'}}
+        usage:
+          type: object
+          required: [month, events]
+          properties:
+            month: {type: string}
+            events: {type: integer}
+        pending_plan: {type: string}
+        pending_at: {type: [string, 'null'], format: date-time}
+        subscribed: {type: boolean}
+        currency: {type: string}
+        subscription_status: {type: string}
+        integration: {type: string}
+        estimate:
+          type: [object, 'null']
+          description: Monthly equivalents before taxes and proration. Null during accounting rollover.
+          required: [overage_cents]
+          properties:
+            overage_cents: {type: integer}
+            alerts:
+              type: array
+              items: {type: string, enum: [cap_predicted, cap_reached, projected_overage, upgrade_saves]}
+            forecast:
+              type: object
+              required: [events_per_day, events, overage_cents, total_cents]
+              properties:
+                events_per_day: {type: number}
+                events: {type: integer}
+                overage_cents: {type: integer}
+                total_cents: {type: integer}
+                allowance_exhaustion_at: {type: string, format: date-time}
+            recommendation:
+              type: object
+              required: [plan, total_cents]
+              properties:
+                plan: {type: string}
+                total_cents: {type: integer}
+                savings_cents: {type: integer}
     Error:
       type: object
       required: [error]
